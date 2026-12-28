@@ -25,7 +25,7 @@
 
 namespace {
 using namespace dials;
-constexpr char kName[] = "Leonida Speedoworks", kVersion[] = "1.0";
+constexpr char kName[] = "Leonida Speedoworks", kVersion[] = "1.1";
 
 constexpr Look kLooks[] = {
 #include "dials.inc"
@@ -42,7 +42,7 @@ enum Spare { Modern, OldTimer, Bike, Bicycle, Boat, Aeroplane, Helicopter, Heavy
 constexpr int kSpare = int(std::size(kLooks)) - kSpares;
 
 const vise_host_api_v1* g_host = nullptr;
-vise_handle_t g_tick{}, g_hud{};
+vise_handle_t g_tick{}, g_hud{}, g_shop_event{};
 
 void log(vise_log_level_t level, const std::string& s) {
     const std::string t = "[leonida-speedoworks] " + s;
@@ -179,7 +179,7 @@ float real(uint64_t native, std::initializer_list<uint64_t> args, float otherwis
 // Engine and gearbox have no natives: they are read where the game keeps them. Only in the build this was made for, and
 // only when the lookups in it look as they did there; otherwise the dials do with what the natives tell.
 // Found by the ViceHook and Kerosene authors (MIT).
-struct Machine { bool known = false; float rpm = 0, redline = 0, load = 0, temp = -1, nitro = -1; int gear = 0; bool electric = false; };
+struct Machine { bool known = false; float rpm = 0, redline = 0, load = 0, temp = -1, nitro = -1; int gear = 0; bool electric = false, shifting = false, steps = false; };
 uintptr_t g_image = 0;  // 0: natives only
 bool g_voice = false;   // the sound of the turbo can be looked up
 bool g_feed = false;    // the phone's notices on the screen can be looked up
@@ -293,6 +293,9 @@ Machine machine(const uint64_t (&car)[2]) {
     if (!(g & 7) && peek(g + 0x10, box, sizeof box)) {
         const int count = at_<int>(box, 0xD4), first = at_<int>(box, 0xE8), back = at_<int>(box, 0xE4), now = at_<int>(box, 0xC4);
         if (count >= 1 && count <= 16 && first >= 0 && first < count && back >= -1 && back < first && now >= 0 && now < count) m.gear = now == back ? -1 : std::max(0, now - first + 1);
+        m.steps = box[0xF5] == 0;
+        const int next = at_<int>(box, 0xCC);
+        m.shifting = m.steps && m.gear > 0 && next >= first && next < count && next != now;
     }
     return m;
 }
@@ -303,11 +306,22 @@ struct Seen {
     int look = -1;
     bool dark = false;       // the clock says so
     bool off = false;        // the engine stands still: nothing is shown
+    bool dump = false;       // the pressure is let go: the needle drops quickly
+    bool refill = false;     // after a change of gear the turbo still spins: it is soon back
     bool notified = false;   // a message or a call at the bottom right
     uint32_t vehicle = 0;    // counts the vehicles got into
     ULONGLONG at = 0;        // when; 0: nothing to show
 };
 Seen g_seen;
+std::atomic<float> g_needle{0};  // where the boost needle stands in the picture
+
+// A change of gear shuts the throttle for a moment: the pressure goes and builds up again.
+struct Change {
+    int gear = 0, from = 0, to = 0, said = 0;
+    double cut = -9, began = -9;       // until when, since when
+    bool busy = false, told = true;
+    float high = 0, low = 0;
+} g_change;
 
 struct Slow { double next = 0; bool nitro = false, boost = false, electric = false, sure = false; float tank = 0; };
 double g_now = 0, g_file_at = 0, g_said_at = 0, g_still = 0;
@@ -492,6 +506,32 @@ void drive_over() {
              d.blower ? "supercharger" : "turbo", double(d.boost), double(d.nitro), d.lights, d.handbrake, d.siren, d.alarm, double(d.pitch), double(d.roll), odd.empty() ? " fine" : odd.c_str());
     log(VISE_LOG_INFO, b);
 }
+// The game's mod shops. VISE tells when one opens its door for a vehicle and while it shows its parts, never when the
+// vehicle leaves. So the dial stays away until the car has rolled a way: counted from the last word of the shop and
+// from the first stop after it, which is the parking place inside.
+constexpr float kOutOfShop = 25;  // metres
+struct Shop { bool in = false, stopped = false; float rolled = 0; double since = 0, on_foot = 0; } g_shop;
+int g_shop_said = 0;
+void VISE_CALL on_shop(void*, vise_str_view_t, vise_str_view_t) {
+    if (!g_shop.in && g_shop_said < 20) ++g_shop_said, log(VISE_LOG_INFO, "mod shop: hidden");
+    if (!g_shop.in) g_shop.since = g_now;
+    g_shop.in = true, g_shop.stopped = false, g_shop.rolled = 0, g_shop.on_foot = 0;
+}
+void shop_left(const char* how) {
+    char b[100];
+    snprintf(b, sizeof b, "mod shop: left %s after %.0f s", how, g_now - g_shop.since);
+    if (g_shop_said < 20) ++g_shop_said, log(VISE_LOG_INFO, b);
+    g_shop = {};
+}
+bool in_shop(const uint64_t (&car)[2], double dt) {
+    if (!g_shop.in) return false;
+    g_shop.on_foot = 0;
+    const float speed = std::clamp(real(0x5ACC207E04945AEF, {car[0], car[1]}, 0), 0.f, 100.f);  // metres a second
+    if (speed < .3f && !g_shop.stopped) g_shop.stopped = true, g_shop.rolled = 0;
+    if (speed >= .3f) g_shop.rolled += speed * float(dt);
+    if (g_shop.rolled > kOutOfShop) shop_left("by car");
+    return g_shop.in;
+}
 void nothing() {
     g_mine.at = 0;
     const std::lock_guard l(g_lock);
@@ -518,7 +558,9 @@ void VISE_CALL on_tick(void*, double dt) {
     ped[0] = call(0x6471F11FF69D8A77, {}, 0, &ped[1]);
     if (!(ped[0] | ped[1])) return nothing();
     car[0] = call(0xE5D157829F6B52FE, {ped[0], ped[1], 0}, 0, &car[1]);
+    if (!(car[0] | car[1]) && g_shop.in && (g_shop.on_foot += dt) > 3) shop_left("on foot");
     if (!(car[0] | car[1])) return drive_over(), g_model = 0, g_car[0] = g_car[1] = 0, nothing();
+    if (in_shop(car, dt)) return nothing();
     if (!watching(ped)) return nothing();
     if (car[0] != g_car[0] || car[1] != g_car[1] || !g_model) {
         const uint64_t model = call(0x6DEF2C9A2589560C, {car[0], car[1]});
@@ -555,6 +597,8 @@ void VISE_CALL on_tick(void*, double dt) {
     // The pedal counts, not only the pull of the engine: revved on the spot it hardly pulls at all.
     const float red = s.redline > 0 ? s.redline : float(kLooks[g_mine.look].red), turns = s.rpm / red, spool = sat((turns - .215f) / .265f);  // full from about half the revs
     static float revs_before = 0, climb = 0;
+    static bool pedal_seen = false;  // pad or keyboard give the pedal here, so that no pedal means no gas
+    g_mine.dump = g_mine.refill = false;
     s.turbo = -1;
     if (g_slow.boost && m.known && !s.electric) {
         const float key = held(g_gas_keys) ? 1.f : 0.f;  // where the pad stays silent for the keyboard
@@ -563,7 +607,30 @@ void VISE_CALL on_tick(void*, double dt) {
         revs_before = s.rpm;
         const float effort = std::max({pedal, sat(m.load), climb});
         const float heard = s.blower ? -1 : whistle(car);
-        s.turbo = !s.engine ? 0 : s.blower ? effort * sat(.25f + .75f * turns) : std::max(heard, effort * spool * spool * (3 - 2 * spool));
+        pedal_seen |= pedal > .3f;
+        const bool lifted = pedal_seen && pedal < .1f && m.load < .5f;  // an engine that pulls hard has gas, whatever the pedal says
+        s.turbo = !s.engine || lifted ? 0 : s.blower ? effort * sat(.25f + .75f * turns) : std::max(heard, effort * spool * spool * (3 - 2 * spool));
+        // Gears: cut from the moment the gearbox is on its way to the next one, for half a second at most, and a little after it is in.
+        Change& c = g_change;
+        const bool counts = m.steps && s.gear > 0 && c.gear > 0 && s.kmh > 5;
+        const bool begins = counts && m.shifting && !c.busy, arrives = counts && s.gear != c.gear;
+        if (begins || (arrives && g_now > c.began + .7)) {
+            c.began = g_now, c.cut = g_now + (begins ? .5 : .26);
+            c.from = c.gear, c.high = c.low = g_needle, c.told = false;
+        }
+        if (arrives) c.cut = std::max(g_now + .12, std::min(c.cut, c.began + .26)), c.to = s.gear;
+        c.busy = m.shifting, c.gear = s.gear;
+        const bool cut = g_now < c.cut;
+        if (cut) s.turbo *= s.blower ? .55f : .12f;
+        g_mine.dump = cut || lifted || !s.engine, g_mine.refill = !cut && g_now < c.cut + 1.5;
+        if (!c.told) {
+            c.low = std::min(c.low, float(g_needle));
+            if (g_now > c.cut + .9) {
+                char b[160];
+                snprintf(b, sizeof b, "gear %d to %d: boost needle %.2f, down to %.2f, %.2f a second later%s", c.from, s.gear, double(c.high), double(c.low), double(g_needle), lifted ? " (gas off)" : "");
+                if (c.told = true; c.high > .3f && c.said < 25) ++c.said, log(VISE_LOG_INFO, b);
+            }
+        }
         // What the needle did while standing, for the log
         static double from = 0;
         static float most[4]{};  // pedal, sound, revs, needle
@@ -578,6 +645,7 @@ void VISE_CALL on_tick(void*, double dt) {
             from = 0;
         }
     }
+    else g_change.gear = 0, g_change.busy = false, g_change.told = true;
     if (g_flying) {
         uint64_t high = 0;
         call(0x6C660BB25792A0F9, {car[0], car[1]}, 0, &high);  // x, y | z
@@ -688,7 +756,12 @@ void draw_all() {
             or_none(next.fuel, to.fuel, .5f), or_none(next.temp, to.temp, .6f), or_none(next.nitro, to.nitro, .08f);
             // Pressure builds and falls softly, also when the gears change: the needle follows a value that itself follows.
             if (to.turbo < 0 || s.turbo < 0) next.turbo = eased = to.turbo;
-            else follow(eased, to.turbo, dt, to.blower ? .14f : to.turbo > eased ? .32f : .24f), follow(next.turbo, eased, dt, to.blower ? .1f : .16f);
+            else {
+                const bool falls = to.turbo < eased, quick = falls && seen.dump;
+                follow(eased, to.turbo, dt, quick ? .07f : to.blower ? .14f : falls ? .24f : seen.refill ? .2f : .32f);
+                follow(next.turbo, eased, dt, quick ? .06f : to.blower ? .1f : seen.refill ? .1f : .16f);
+            }
+            g_needle = next.turbo;
             float turn = std::fmod(to.heading - next.heading + 540, 360.f) - 180;
             next.heading = std::fmod(next.heading + turn * (1 - std::exp(-dt / .1f)) + 360, 360.f);
             const float bank = std::fmod(to.roll - next.roll + 900, 360.f) - 180;
@@ -799,6 +872,8 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
     look_at_image();
     if (const vise_status_t st = host->register_tick(host->ctx, on_tick, nullptr, &g_tick); st != VISE_OK) return g_host = nullptr, st;
     if (const vise_status_t st = host->register_hud(host->ctx, on_hud, nullptr, &g_hud); st != VISE_OK) return host->unregister_tick(host->ctx, g_tick), g_host = nullptr, st;
+    constexpr char shop[] = "vise:vehicle_shop";
+    if (host->subscribe_event(host->ctx, {shop, sizeof shop - 1}, on_shop, nullptr, &g_shop_event) != VISE_OK) g_shop_event = {}, log(VISE_LOG_WARN, "VISE doesn't tell about mod shops: the dial stays on in them");
     g_stop = false, g_worker = std::thread(draw_all);
     SetThreadPriority(HANDLE(g_worker.native_handle()), THREAD_PRIORITY_BELOW_NORMAL);
     log(VISE_LOG_INFO, std::string(kVersion) + " ready, " + std::to_string(kSpare) + " vehicles and " + std::to_string(int(kSpares)) + " standard dials");
@@ -806,6 +881,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
 }
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host) {
     if (!g_host) return;
+    if (g_shop_event.id) host->unsubscribe_event(host->ctx, g_shop_event);
     host->unregister_hud(host->ctx, g_hud), host->unregister_tick(host->ctx, g_tick);
     g_stop = true;
     if (g_worker.joinable()) g_worker.join();

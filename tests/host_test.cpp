@@ -9,14 +9,16 @@
 #include <vector>
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
-struct Car { uint64_t model = 0; float kmh = 0, rpm = 0, red = 7000, load = 0, fuel = .6f, tank = 60, nitro = -1; int gear = 1; bool engine = true, hand = false, siren = false, alarm = false, electric = false; int lights = 0; uint32_t blower = 0, hood = 0; };
+struct Car { uint64_t model = 0; float kmh = 0, rpm = 0, red = 7000, load = 0, fuel = .6f, tank = 60, nitro = -1; int gear = 1, next = -9; bool cvt = false; bool engine = true, hand = false, siren = false, alarm = false, electric = false; int lights = 0; uint32_t blower = 0, hood = 0; };
 static Car car; static bool in_car = false, driver = true, cutscene = false, phone = false, cinema = false, down = false, image_ok = true, trap = false; static float gas = 0, whistling = -1; static int hour = 12, timer_ = 0; static float heading = 0, z = 0, pitch = 0, roll = 0;
-static int good = 0, bad = 0, natives = 0; static std::string last_log, summary, hints; static std::map<uint64_t, int> odd;
-static vise_tick_fn tick; static vise_hud_fn hud;
-static void VISE_CALL lg(void*, vise_log_level_t l, vise_str_view_t m) { last_log.assign(m.data, m.len); if (last_log.find("drove") != std::string::npos) summary = last_log; if (last_log.find("key hints") != std::string::npos) hints = last_log; printf("   log%d %s\n", int(l), last_log.c_str()); }
+static int good = 0, bad = 0, natives = 0; static std::string last_log, summary, hints, gears; static std::map<uint64_t, int> odd;
+static vise_event_fn shop_event; static bool unheard = false; static vise_tick_fn tick; static vise_hud_fn hud;
+static void VISE_CALL lg(void*, vise_log_level_t l, vise_str_view_t m) { last_log.assign(m.data, m.len); if (last_log.find("drove") != std::string::npos) summary = last_log; if (last_log.find("boost needle") != std::string::npos) gears = last_log; if (last_log.find("key hints") != std::string::npos) hints = last_log; printf("   log%d %s\n", int(l), last_log.c_str()); }
 static vise_status_t VISE_CALL reg(void*, vise_tick_fn f, void*, vise_handle_t* h) { tick = f; *h = {1, 1}; return VISE_OK; }
 static vise_status_t VISE_CALL unreg(void*, vise_handle_t) { return VISE_OK; }
 static vise_status_t VISE_CALL reghud(void*, vise_hud_fn f, void*, vise_handle_t* h) { hud = f; *h = {2, 1}; return VISE_OK; }
+static vise_status_t VISE_CALL sub(void*, vise_str_view_t n, vise_event_fn f, void*, vise_handle_t* h) { if (std::string(n.data, n.len) == "vise:vehicle_shop") shop_event = f; *h = {3, 1}; return VISE_OK; }
+static vise_status_t VISE_CALL unsub(void*, vise_handle_t h) { unheard = h.id == 3; return VISE_OK; }
 static uint64_t bits(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
 static vise_status_t VISE_CALL nat(void*, uint64_t h, vise_native_ctx_v1* c) {
     ++natives; c->return_count = 2; c->returns[0] = c->returns[1] = 0; uint64_t& r = c->returns[0];
@@ -92,7 +94,7 @@ static void make_image() {
     make_feed(), make_sounds(), make_hints(); if (!image_ok) image[0x5056860] = 0x90;
 }
 static void set_memory() {
-    at(turbo_, 0x68, whistling); at<uint32_t>(vehicle, 0x9C, 7); uint8_t* g = box + 0x10; at(g, 0xD4, 7), at(g, 0xE8, 1), at(g, 0xE4, 0), at(g, 0xC4, car.gear < 0 ? 0 : car.gear);
+    at(turbo_, 0x68, whistling); at<uint32_t>(vehicle, 0x9C, 7); uint8_t* g = box + 0x10; at(g, 0xD4, 7), at(g, 0xE8, 1), at(g, 0xE4, 0), at(g, 0xC4, car.gear < 0 ? 0 : car.gear), at(g, 0xCC, car.next == -9 ? (car.gear < 0 ? 0 : car.gear) : car.next), g[0xF5] = car.cvt;
     at(drive, 0xF0, static_cast<void*>(engine)), at(drive, 0xA8, car.nitro >= 0 ? 4.f : 0.f), at(drive, 0xA4, std::max(0.f, car.nitro) * 4); if (trap) at(drive, 0xF0, reinterpret_cast<void*>(0x12345678000ull));
     at(engine, 0x34, car.rpm / 9.549297f), at(engine, 0x70, car.red / 9.549297f), at(engine, 0x74, 80.f), at(engine, 0x44, car.load), at(engine, 0x68, 88.f), engine[0xED] = car.electric;
 }
@@ -116,7 +118,7 @@ static double cpu() { FILETIME a, b, k, u; GetProcessTimes(GetCurrentProcess(), 
 int main(int argc, char** argv) {
     const std::string mode = argc > 1 ? argv[1] : ""; image_ok = mode != "other"; make_image();
     vise_host_api_v1 h{}; void** p = reinterpret_cast<void**>(&h); for (size_t i = 1; i < sizeof h / 8; ++i) p[i] = reinterpret_cast<void*>(&no);
-    h.size = sizeof h, h.abi_major = VISE_ABI_MAJOR, h.abi_minor = VISE_ABI_MINOR, h.ctx = nullptr, h.log = lg, h.register_tick = reg, h.unregister_tick = unreg, h.invoke_native = nat, h.register_hud = reghud, h.unregister_hud = unreg, h.target_image = target;
+    h.size = sizeof h, h.abi_major = VISE_ABI_MAJOR, h.abi_minor = VISE_ABI_MINOR, h.ctx = nullptr, h.log = lg, h.register_tick = reg, h.unregister_tick = unreg, h.invoke_native = nat, h.register_hud = reghud, h.unregister_hud = unreg, h.target_image = target, h.subscribe_event = sub, h.unsubscribe_event = unsub;
     api.size = sizeof api, api.viewport_width = 2560, api.viewport_height = 1440, api.create_canvas = mk, api.update_canvas = up, api.draw_canvas = dr, api.destroy_canvas = rm;
     DeleteFileA("LeonidaSpeedoworks.ini");
     { FILE* f = fopen("../bindings.ini", "w"); fputs("DpadDown = Down, Mouse4\nMoveUp = W\nA = Shift\n", f); fclose(f); } CreateDirectoryA("plugins", nullptr);
@@ -147,6 +149,19 @@ int main(int argc, char** argv) {
     const double c0 = cpu(); const int u0 = uploads, n0 = natives; run(5); const double used = cpu() - c0;
     printf("   %d pictures, %.1f natives a tick, %.1f%% of one core\n", uploads - u0, double(natives - n0) / 200, used / 5 * 100);
     check(alpha == 1 && uploads - u0 > 100, "Cypher shows"); check(dx == 2560 - 456 - 300 && dy == 1440 - 270 - 40, "bottom right"); save("cypher-day");
+    if (!image_ok) {  // the other half of the time is for the mod shop
+        check(shop_event != nullptr, "asks VISE for the mod shops");
+        const auto shop = [] { const char n[] = "vise:vehicle_shop", j[] = "{\"vehicle\":1,\"shop_types\":[2,11,16]}"; shop_event(nullptr, {n, sizeof n - 1}, {j, sizeof j - 1}); };
+        const Car was = car; const std::string line = last_log;
+        car.kmh = 18; shop(); run(.5); check(alpha == 0, "hidden as the shop opens its door");
+        run(2); car.kmh = 0; run(1); check(alpha == 0, "hidden while parked inside");
+        for (int i = 0; i < 3; ++i) shop(), run(1); check(alpha == 0, "hidden while parts are looked at");
+        run(4); check(alpha == 0, "hidden when the shop says nothing for a while");
+        car.kmh = 18; run(3); check(alpha == 0, "hidden on the way out"); run(3); check(alpha == 1 && said("left by car"), "back on the road");
+        shop(); run(.5); check(alpha == 0, "a second visit"); in_car = false; run(1); in_car = true; run(.5); check(alpha == 0, "out and in again inside: still hidden");
+        in_car = false; run(3.5); check(said("left on foot"), "left on foot"); in_car = true; run(.6); check(alpha == 1, "the next car has its dial");
+        car = was; last_log = line;
+    }
     if (!image_ok) { check(said("natives only") && said("4200 rpm of 0, gear 99"), "another game build: natives only"); printf("%d ok, %d failed\n", good, bad); fflush(stdout); TerminateProcess(GetCurrentProcess(), bad); }
     check(said("87 km/h, 4200 rpm of 7000, gear 3") && said("fuel 0.60 of 60.0"), "values read"); 
     hour = 23, car.lights = 1; run(2); save("cypher-night"); 
@@ -178,6 +193,19 @@ int main(int argc, char** argv) {
     pressure(K_gauntlet4, 0, 0xA0F2CF47, 7000); check(said("supercharger 1.00"), "a supercharger on the hood counts");
     pressure(K_banshee, 0, 0, 7000); check(said("turbo 1.00"), "a turbo from the factory");
     pressure(K_banshee, 0x12FCDDEE, 0, 7000); check(said("supercharger 1.00"), "a supercharger takes the place of the factory turbo");
+    {   // gears: the needle falls and comes back
+        const auto numbers = [&](float& a, float& b, float& c) { const size_t i = gears.rfind("needle "); a = b = c = -1; if (i != std::string::npos) sscanf(gears.c_str() + i, "needle %f, down to %f, %f", &a, &b, &c); printf("   needle %.2f %.2f %.2f\n", double(a), double(b), double(c)); };
+        const auto pulls = [&](uint32_t part) { car = {}; car.model = K_futo; run(.3); car = {}, car.model = K_gauntlet4, car.kmh = 80, car.rpm = 6000, car.load = 1, car.gear = 2, car.blower = part; gas = 1; gears.clear(); run(2.5); };
+        float a, b, c;
+        pulls(0xE80A248A); car.next = 3; run(.2); car.gear = 3, car.next = -9, car.rpm = 4600; run(1.6); numbers(a, b, c);
+        check(a > .9f && b < .35f && c > .8f, "turbo: a change of gear drops the needle, then it fills again");
+        gears.clear(); car.gear = 4; run(1.6); numbers(a, b, c); check(a > .9f && b < .4f && c > .8f, "the same without word of it beforehand");
+        gears.clear(); car.next = 5; run(2.2); numbers(a, b, c); check(b < .3f && c > .8f, "a gear that never comes doesn't hold it down");
+        car.next = -9; gears.clear(); car.cvt = true; run(.2); car.gear = 5; run(1.6); check(gears.empty(), "a gearbox without steps doesn't cut");
+        pulls(0xA543027C); car.gear = 3; run(1.6); numbers(a, b, c); check(a > .8f && b > .4f && b < a - .15f && c > .8f, "supercharger: a small dip only");
+        pulls(0xE80A248A); gears.clear(); car.gear = 3; run(.05); gas = 0, car.load = -.3f; run(.35); car.gear = 4; run(1.6); numbers(a, b, c); check(c < .05f, "gas off: it falls and stays down");
+        gas = 0;
+    }
     car.gear = -1, car.kmh = 12; run(.6); save("reverse");
     trap = true; run(.5); check(alpha == 1, "a pointer that leads nowhere does no harm"); trap = false;
     car = {}, car.model = K_neon, car.electric = true, car.red = 15000, car.rpm = 7000; run(1); save("neon");
@@ -190,7 +218,7 @@ int main(int argc, char** argv) {
     api.viewport_height = 1080, api.viewport_width = 1920; run(.5); check(cw == 513, "another screen");
     for (size_t i = 0; i < sizeof kAll / 8; ++i) { car.model = kAll[i]; run(.05); } check(alpha > 0, "all vehicles, one after another");
     WritePrivateProfileStringA("Dials", "enabled", "0", ".\\LeonidaSpeedoworks.ini"); run(2.8); check(alpha == 0, "ini: switched off");
-    reinterpret_cast<void(VISE_CALL*)(const vise_host_api_v1*)>(reinterpret_cast<void*>(GetProcAddress(m, "vise_plugin_shutdown")))(&h); check(true, "stops");
+    reinterpret_cast<void(VISE_CALL*)(const vise_host_api_v1*)>(reinterpret_cast<void*>(GetProcAddress(m, "vise_plugin_shutdown")))(&h); check(unheard, "stops, and no longer listens for the shops");
     for (auto& [k, n] : odd) printf("   other native %016llX x%d\n", (unsigned long long)k, n);
     printf("%d ok, %d failed\n", good, bad); fflush(stdout); TerminateProcess(GetCurrentProcess(), bad);
 }

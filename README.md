@@ -1,4 +1,4 @@
-# Leonida Speedoworks 1.0
+# Leonida Speedoworks 1.1
 
 ![Leonida Speedoworks: 290 vehicles, 290 different dials](images/01-cover.jpg)
 
@@ -6,7 +6,7 @@
 
 | | |
 |---|---|
-| **Version** | 1.0 |
+| **Version** | 1.1 |
 | **Game** | GTA VI 1.0.2.1, offline story mode |
 | **Tested on** | Vodka Continued 1.1.3, VISE 1.1.0, 2560x1440, Xbox controller |
 | **Needs** | VISE 1.1.0 or newer |
@@ -36,17 +36,17 @@ The dials switch on with the evening. You can also keep the lighting always on o
 
 ### A boost gauge that matches the car
 
-Cars with a turbo or a supercharger, from the factory or fitted by you, get a small extra gauge: a needle, a bar, arrows or a ring of light, in the style of the dial beside it. It fills with the pedal and the revs, also when you rev on the spot. A turbo needs some revs to wake up, a supercharger pushes at once.
+Cars with a turbo or a supercharger, from the factory or fitted by you, get a small extra gauge: a needle, a bar, arrows or a ring of light, in the style of the dial beside it. It fills with the pedal and the revs, also when you rev on the spot. A turbo needs some revs to wake up, a supercharger pushes at once. When the gear changes, a turbo loses its pressure and builds it up again; a supercharger only dips. Off the gas, both drop quickly.
 
 ![Boost gauges in the style of each dial](images/05-boost.png)
 
 ### Out of the way when you don't need it
 
-The dial hides on foot, with the engine off, with the phone in your hand, while you look around with the d-pad, and in cutscenes and cinematic views. It moves up when a message or a call comes in, and it stands beside the game's button hints, not on top of them.
+The dial hides on foot, with the engine off, in the mod shops, with the phone in your hand, while you look around with the d-pad, and in cutscenes and cinematic views. It moves up when a message or a call comes in, and it stands beside the game's button hints, not on top of them.
 
 ## Install
 
-1. Download `Leonida-Speedoworks-1.0.zip` from the [Releases](../../releases) page.
+1. Download `Leonida-Speedoworks-1.1.zip` from the [Releases](../../releases) page.
 2. Copy `LeonidaSpeedoworks.asi` into the `plugins` folder of your game.
 3. Take other speedometer mods out, or you will see both.
 4. Start the game and get into something.
